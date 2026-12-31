@@ -9,9 +9,9 @@ const ITEMS = [
   ["sources", "Sources"],
 ];
 
-export default function Sidebar({ view, onView, sync }) {
+export default function Sidebar({ view, onView, sync, inert }) {
   return (
-    <nav className="side" aria-label="Main">
+    <nav className="side" aria-label="Main" inert={inert}>
       <div className="brand">SEC<span>intel</span></div>
       <div className="nav">
         {ITEMS.map(([id, label]) => (

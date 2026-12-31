@@ -10,7 +10,8 @@ export function requirePost(req, res) {
 export function requireEnv(res, name) {
   const v = process.env[name];
   if (!v) {
-    res.status(500).json({ error: `${name} is not set in the Vercel project's environment variables.` });
+    console.error(`${name} is not set in the Vercel project's environment variables.`);
+    res.status(500).json({ error: "Server is not configured for this feature yet." });
     return null;
   }
   return v;

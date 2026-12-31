@@ -17,10 +17,36 @@ function yearsBetween(first, last) {
   return out;
 }
 
+// Table twin of a bar chart: readable by screen readers, and each year opens the matching cases by keyboard.
+function YearTable({ rows, cols, onYear }) {
+  return (
+    <details className="tableview">
+      <summary>View as table</summary>
+      <div className="scroll">
+        <table className="table">
+          <thead>
+            <tr><th>Year</th>{cols.map(([k, label]) => <th key={k}>{label}</th>)}<th /></tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.year}>
+                <td>{r.year}</td>
+                {cols.map(([k, , f]) => <td key={k}>{f(r[k])}</td>)}
+                <td><button className="btn link" onClick={() => onYear(r.year)}>Show cases</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
 export default function Trends({ onExplore }) {
   const state = useFeeds(FEED_ORDER);
   const [feed, setFeed] = useState("enforcement");
   const [picked, setPicked] = useState({}); // feed -> { tag: slot }
+  const [notice, setNotice] = useState("");
 
   const m = useMemo(() => {
     if (state.status !== "ready") return null;
@@ -49,7 +75,7 @@ export default function Trends({ onExplore }) {
     for (const r of rows) {
       const bucket = counts.get(r.date.slice(0, 4));
       if (!bucket) continue;
-      for (const t of r.tags) if (t in bucket) bucket[t] += 1;
+      for (const t of r.tags) if (Object.hasOwn(bucket, t)) bucket[t] += 1;
     }
     const data = m.years.map((y) => ({ year: y, ...counts.get(y) }));
     return { candidates, sel, data };
@@ -57,11 +83,12 @@ export default function Trends({ onExplore }) {
 
   const toggle = (tag) => {
     const sel = { ...tagInfo.sel };
-    if (tag in sel) delete sel[tag];
+    setNotice("");
+    if (Object.hasOwn(sel, tag)) delete sel[tag];
     else {
       const used = new Set(Object.values(sel));
       const slot = SLOTS.findIndex((_, i) => !used.has(i));
-      if (slot === -1) return;
+      if (slot === -1) return setNotice(`That's the maximum of ${MAX_TAGS}. Remove a tag to add another.`);
       sel[tag] = slot; // color follows the tag, not its position
     }
     setPicked((p) => ({ ...p, [feed]: sel }));
@@ -73,7 +100,7 @@ export default function Trends({ onExplore }) {
     <>
       <div className="page-head">
         <h1>Trends</h1>
-        <p>How enforcement has shifted since {FIRST_YEAR}. Click a bar to see the cases behind it.</p>
+        <p>How enforcement has shifted since {FIRST_YEAR}. {m ? `${m.latest} is a partial year. ` : ""}Click a bar to see the cases behind it.</p>
       </div>
       <ModeBanner state={state} />
       <LoadState state={state}>
@@ -89,9 +116,10 @@ export default function Trends({ onExplore }) {
               </div>
               <div className="tagcloud">
                 {tagInfo.candidates.map((t) => (
-                  <Tag key={t} active={t in tagInfo.sel} onClick={() => toggle(t)}>{t}</Tag>
+                  <Tag key={t} active={Object.hasOwn(tagInfo.sel, t)} onClick={() => toggle(t)}>{t}</Tag>
                 ))}
               </div>
+              {notice && <div className="hint" role="status">{notice}</div>}
               <YearChart
                 data={tagInfo.data}
                 series={Object.entries(tagInfo.sel).map(([t, slot]) => ({ key: t, name: t, color: SLOTS[slot] }))}
@@ -101,25 +129,26 @@ export default function Trends({ onExplore }) {
 
             <div className="grid cols-2">
               <section className="card">
-                <h2>Penalties per year</h2>
-                <div className="sub">Total penalties in enforcement actions</div>
-                <div className="chartbox">
+                <h2>Amounts ordered per year</h2>
+                <div className="sub">Dollar amounts listed in enforcement actions: penalties, disgorgement and interest combined</div>
+                <div className="chartbox" role="img" aria-label="Bar chart of amounts ordered per year. A table follows.">
                   <ResponsiveContainer width="100%" height={260}>
                     <BarChart data={m.pen} margin={{ top: 8, right: 8, bottom: 0, left: -4 }}>
                       <CartesianGrid stroke="#202833" vertical={false} />
                       <XAxis dataKey="year" tick={axis} axisLine={{ stroke: "#2a3340" }} tickLine={false} minTickGap={16} />
                       <YAxis tick={axis} axisLine={false} tickLine={false} tickFormatter={fmtMoney} width={56} />
                       <Tooltip content={<ChartTip fmt={fmtMoney} />} cursor={{ fill: "#202833" }} />
-                      <Bar dataKey="penalties" name="Penalties" fill={SLOTS[0]} radius={[4, 4, 0, 0]} cursor="pointer" isAnimationActive={false} onClick={(d) => d?.year && drill(d.year)} />
+                      <Bar dataKey="penalties" name="Amounts ordered" fill={SLOTS[0]} radius={[4, 4, 0, 0]} cursor="pointer" isAnimationActive={false} onClick={(d) => d?.year && drill(d.year)} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
+                <YearTable rows={m.pen} cols={[["penalties", "Amounts", fmtMoney]]} onYear={drill} />
               </section>
 
               <section className="card">
-                <h2>Settled vs. contested</h2>
-                <div className="sub">Enforcement actions with a known outcome</div>
-                <div className="chartbox">
+                <h2>Settled vs. not settled</h2>
+                <div className="sub">Enforcement actions that state an outcome</div>
+                <div className="chartbox" role="img" aria-label="Stacked bar chart of settled and not settled actions per year. A table follows.">
                   <ResponsiveContainer width="100%" height={260}>
                     <BarChart data={m.out} margin={{ top: 8, right: 8, bottom: 0, left: -12 }}>
                       <CartesianGrid stroke="#202833" vertical={false} />
@@ -128,10 +157,11 @@ export default function Trends({ onExplore }) {
                       <Tooltip content={<ChartTip fmt={fmtInt} />} cursor={{ fill: "#202833" }} />
                       <Legend iconType="square" wrapperStyle={{ fontSize: 13, color: "#9aa5b5", paddingTop: 8 }} />
                       <Bar dataKey="settled" name="Settled" stackId="o" fill={SLOTS[0]} stroke="#171c24" strokeWidth={2} cursor="pointer" isAnimationActive={false} onClick={(d) => d?.year && drill(d.year)} />
-                      <Bar dataKey="contested" name="Contested" stackId="o" fill={SLOTS[1]} stroke="#171c24" strokeWidth={2} radius={[4, 4, 0, 0]} cursor="pointer" isAnimationActive={false} onClick={(d) => d?.year && drill(d.year)} />
+                      <Bar dataKey="contested" name="Not settled" stackId="o" fill={SLOTS[1]} stroke="#171c24" strokeWidth={2} radius={[4, 4, 0, 0]} cursor="pointer" isAnimationActive={false} onClick={(d) => d?.year && drill(d.year)} />
                     </BarChart>
                   </ResponsiveContainer>
                 </div>
+                <YearTable rows={m.out} cols={[["settled", "Settled", fmtInt], ["contested", "Not settled", fmtInt]]} onYear={drill} />
               </section>
             </div>
           </div>

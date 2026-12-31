@@ -7,9 +7,18 @@ import { normalizeRecord } from "../../shared/normalize.js";
 let manifestPromise;
 function getManifest() {
   if (!manifestPromise) {
+    // A missing manifest (404) is a normal "not synced yet" state and can be cached.
+    // Anything else (network error, 5xx, bad JSON) must not stick for the whole session.
     manifestPromise = fetch("/data/manifest.json")
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null);
+      .then(async (r) => {
+        if (r.status === 404) return null;
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
+      .catch(() => {
+        manifestPromise = undefined;
+        return null;
+      });
   }
   return manifestPromise;
 }
@@ -43,11 +52,7 @@ async function loadShards(feed, years) {
 }
 
 async function loadLive(feed) {
-  const res = await fetch("/api/sec", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ feed, size: 50 }),
-  });
+  const res = await fetch(`/api/sec?feed=${encodeURIComponent(feed)}`);
   if (!res.ok) {
     let detail = "";
     try {
@@ -67,9 +72,9 @@ export function loadFeed(feed) {
   if (!cache.has(feed)) {
     const p = (async () => {
       const manifest = await getManifest();
-      const years = Object.keys(manifest?.feeds?.[feed]?.years || {}).sort();
-      if (years.length) {
-        const records = await loadShards(feed, years);
+      if (manifest?.feeds) {
+        const years = Object.keys(manifest.feeds[feed]?.years || {}).sort();
+        const records = years.length ? await loadShards(feed, years) : [];
         return { records: prepare(records), mode: "synced", generatedAt: manifest.generatedAt };
       }
       return { records: prepare(await loadLive(feed)), mode: "live", generatedAt: null };

@@ -25,18 +25,19 @@ export default function App() {
   }, []);
 
   const addTagFromDrawer = (tag) => explore({ feed: "all", tags: [tag] });
+  const closeDrawer = useCallback(() => setOpen(null), []);
 
   return (
     <div className="app">
-      <Sidebar view={view} onView={(v) => { setView(v); window.scrollTo(0, 0); }} sync={sync.status === "ready" ? sync : null} />
-      <main className="main">
+      <Sidebar inert={open ? true : undefined} view={view} onView={(v) => { setView(v); setOpen(null); window.scrollTo(0, 0); }} sync={sync.status === "ready" ? sync : null} />
+      <main className="main" inert={open ? true : undefined}>
         {view === "overview" && <Overview onOpen={setOpen} onExplore={explore} />}
         {view === "search" && <Explorer filters={filters} setFilters={setFilters} onOpen={setOpen} />}
         {view === "trends" && <Trends onExplore={explore} />}
         {view === "courts" && <Courts />}
         {view === "sources" && <Sources />}
       </main>
-      {open && <DetailDrawer record={open} onClose={() => setOpen(null)} onTag={addTagFromDrawer} />}
+      {open && <DetailDrawer record={open} onClose={closeDrawer} onTag={addTagFromDrawer} />}
     </div>
   );
 }

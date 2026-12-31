@@ -7,12 +7,25 @@ export default function DetailDrawer({ record: r, onClose, onTag }) {
   const closeRef = useRef(null);
   const [copied, setCopied] = useState(false);
 
+  const openerRef = useRef(typeof document === "undefined" ? null : document.activeElement); // who had focus before we opened
+  const onCloseRef = useRef(onClose);
   useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  // Runs once per open: remember what had focus, move focus in, lock page scroll, restore on close.
+  useEffect(() => {
+    const opener = openerRef.current;
     closeRef.current?.focus();
-    const onKey = (e) => e.key === "Escape" && onClose();
+    document.body.style.overflow = "hidden";
+    const onKey = (e) => e.key === "Escape" && onCloseRef.current();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+      if (opener instanceof HTMLElement && document.contains(opener)) opener.focus();
+    };
+  }, []);
 
   const copy = async () => {
     try {
@@ -57,14 +70,14 @@ export default function DetailDrawer({ record: r, onClose, onTag }) {
           <h3>Details</h3>
           <dl className="kv">
             {r.releaseNo && (<><dt>Release</dt><dd>{r.releaseNo}</dd></>)}
-            {r.settled != null && (<><dt>Outcome</dt><dd>{r.settled ? "Settled" : "Contested"}</dd></>)}
-            {r.penalty > 0 && (<><dt>Total penalties</dt><dd>{fmtMoney(r.penalty)}</dd></>)}
+            {r.settled != null && (<><dt>Outcome</dt><dd>{r.settled ? "Settled" : "Not settled"}</dd></>)}
+            {r.penalty > 0 && (<><dt>Total amounts</dt><dd>{fmtMoney(r.penalty)}</dd></>)}
           </dl>
         </div>
 
         {r.penalties.length > 0 && (
           <div className="sec">
-            <h3>Penalties</h3>
+            <h3>Amounts ordered</h3>
             <ul className="plist">
               {r.penalties.map((p, i) => (
                 <li key={i}><span>{p.on || "Unspecified"}</span><b>{fmtMoney(p.amount)}</b></li>

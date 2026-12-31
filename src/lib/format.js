@@ -18,9 +18,15 @@ export function fmtDate(iso) {
 
 export function fmtMoney(n) {
   if (!n) return "—";
-  if (n >= 1e9) return `$${(n / 1e9).toFixed(n >= 1e10 ? 0 : 1)}B`;
-  if (n >= 1e6) return `$${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
-  if (n >= 1e3) return `$${Math.round(n / 1e3)}K`;
+  const units = [[1e9, "B"], [1e6, "M"], [1e3, "K"]];
+  for (let i = 0; i < units.length; i++) {
+    const [size, suffix] = units[i];
+    if (n < size) continue;
+    const v = n / size;
+    const rounded = v >= 10 || suffix === "K" ? Math.round(v) : Math.round(v * 10) / 10;
+    if (rounded >= 1000 && i > 0) return `$${(rounded / 1000).toFixed(1)}${units[i - 1][1]}`; // 999.6K -> $1.0M
+    return `$${rounded}${suffix}`;
+  }
   return `$${Math.round(n).toLocaleString("en-US")}`;
 }
 

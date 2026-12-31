@@ -20,14 +20,20 @@ const MIN_PENALTY = [
 export default function Explorer({ filters, setFilters, onOpen }) {
   const feeds = filters.feed === "all" ? FEED_ORDER : [filters.feed];
   const state = useFeeds(feeds);
-  const [page, setPage] = useState(0);
   const [showAllTags, setShowAllTags] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
 
-  const update = (patch) => {
-    setFilters((f) => ({ ...f, ...patch }));
-    setPage(0);
+  // The page number belongs to one specific set of filters; any filter change starts again at page 1.
+  const filterKey = JSON.stringify(filters);
+  const [pageState, setPageState] = useState({ key: filterKey, page: 0 });
+  const page = pageState.key === filterKey ? pageState.page : 0;
+  const setPage = (p) => {
+    setPageState({ key: filterKey, page: p });
+    document.querySelector(".resultbar")?.scrollIntoView({ block: "start" });
   };
+
+  const update = (patch) => setFilters((f) => ({ ...f, ...patch }));
   const toggleTag = (t) =>
     update({ tags: filters.tags.includes(t) ? filters.tags.filter((x) => x !== t) : [...filters.tags, t] });
 
@@ -40,9 +46,11 @@ export default function Explorer({ filters, setFilters, onOpen }) {
   );
 
   const facets = useMemo(() => {
-    const counts = tagCounts(base).filter(([t]) => !filters.tags.includes(t));
+    // With "match all", a chip's count should be how many results remain if you add it.
+    const source = filters.tags.length && filters.tagMode === "all" ? results : base;
+    const counts = tagCounts(source).filter(([t]) => !filters.tags.includes(t));
     return counts.slice(0, showAllTags ? 80 : 24);
-  }, [base, filters.tags, showAllTags]);
+  }, [base, results, filters.tags, filters.tagMode, showAllTags]);
 
   const pages = Math.max(1, Math.ceil(results.length / PAGE_SIZE));
   const pg = Math.min(page, pages - 1);
@@ -51,8 +59,11 @@ export default function Explorer({ filters, setFilters, onOpen }) {
 
   const doExport = async () => {
     setExporting(true);
+    setExportError("");
     try {
       await exportRecords(results, filters.feed);
+    } catch {
+      setExportError("The Excel export failed to load. Check your connection and try again.");
     } finally {
       setExporting(false);
     }
@@ -119,10 +130,10 @@ export default function Explorer({ filters, setFilters, onOpen }) {
             <select className="field" value={filters.outcome} onChange={(e) => update({ outcome: e.target.value })}>
               <option value="any">Any</option>
               <option value="settled">Settled</option>
-              <option value="contested">Contested</option>
+              <option value="contested">Not settled</option>
             </select>
           </label>
-          <label className="lbl">Penalty
+          <label className="lbl">Amount ordered
             <select className="field" value={filters.minPenalty} onChange={(e) => update({ minPenalty: Number(e.target.value) })}>
               {MIN_PENALTY.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
@@ -131,7 +142,7 @@ export default function Explorer({ filters, setFilters, onOpen }) {
             <select className="field" value={filters.sort} onChange={(e) => update({ sort: e.target.value })}>
               <option value="date-desc">Newest first</option>
               <option value="date-asc">Oldest first</option>
-              <option value="penalty-desc">Largest penalty</option>
+              <option value="penalty-desc">Largest amount</option>
             </select>
           </label>
           {dirty && (
@@ -149,6 +160,8 @@ export default function Explorer({ filters, setFilters, onOpen }) {
             {exporting ? "Preparing…" : `Download ${fmtInt(results.length)} as Excel`}
           </button>
         </div>
+
+        {exportError && <div className="banner error" role="alert">{exportError}</div>}
 
         {results.length === 0 ? (
           <div className="empty">

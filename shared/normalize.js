@@ -41,20 +41,35 @@ const nameOf = (v) => {
 
 const list = (v) => (Array.isArray(v) ? v : []);
 
-const num = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
-};
+// Dollar amounts arrive as numbers, numeric strings, "$3,000,000", or only as text like "$4 million".
+const SCALE = { thousand: 1e3, million: 1e6, billion: 1e9 };
+function parseMoney(v) {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (typeof v !== "string") return 0;
+  const m = v.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*(thousand|million|billion)?/i);
+  if (!m) return 0;
+  return Number(m[1]) * (m[2] ? SCALE[m[2].toLowerCase()] : 1);
+}
+
+// Only ever link to https pages; anything else in the data (javascript:, data:, ...) is dropped.
+function safeUrl(u) {
+  if (typeof u !== "string") return "";
+  try {
+    return new URL(u.trim()).protocol === "https:" ? u.trim() : "";
+  } catch {
+    return "";
+  }
+}
 
 function pickUrl(raw) {
-  if (text(raw.url)) return raw.url;
-  const urls = list(raw.urls).filter(Boolean);
-  const summary = urls.find((u) => u.type === "Administrative Summary" && text(u.url));
-  if (summary) return summary.url;
-  const firstUrl = urls.find((u) => text(u.url));
-  if (firstUrl) return firstUrl.url;
-  const firstRes = list(raw.resources).find((r) => r && text(r.url));
-  return firstRes ? firstRes.url : "";
+  const direct = safeUrl(raw.url);
+  if (direct) return direct;
+  const urls = list(raw.urls).filter((u) => u && safeUrl(u.url));
+  const best =
+    urls.find((u) => u.type === "Administrative Summary") || urls.find((u) => u.type === "primary") || urls[0];
+  if (best) return safeUrl(best.url);
+  const res = list(raw.resources).find((r) => r && safeUrl(r.url));
+  return res ? safeUrl(res.url) : "";
 }
 
 export function normalizeRecord(raw, feed) {
@@ -80,13 +95,19 @@ export function normalizeRecord(raw, feed) {
     (entityNames.length ? entityNames.slice(0, 4).join("; ") : "") ||
     "SEC action";
 
+  // NOTE: sec-api.io lists every dollar figure in the release without saying whether it is a civil
+  // penalty, disgorgement, or interest. `penalty` is therefore the sum of AMOUNTS STATED, not penalties alone.
   const penalties = list(raw.penaltyAmounts)
-    .filter((p) => p && num(p.penaltyAmount) > 0)
-    .map((p) => ({ amount: num(p.penaltyAmount), on: nameOf(p.imposedOn) }));
+    .map((p) => (p ? { amount: parseMoney(p.penaltyAmount) || parseMoney(p.penaltyAmountText), on: nameOf(p.imposedOn) } : null))
+    .filter((p) => p && p.amount > 0);
   const penalty = penalties.reduce((s, p) => s + p.amount, 0);
 
-  const releaseNoRaw = raw.releaseNo ?? raw.releaseNumbers;
-  const releaseNo = Array.isArray(releaseNoRaw) ? releaseNoRaw.join(", ") : text(String(releaseNoRaw ?? ""));
+  // Release identifiers live in different fields per feed (AAER no., release nos., file nos.).
+  const ids = [raw.aaerNo, raw.releaseNo, raw.releaseNumbers, raw.fileNumbers]
+    .flatMap((v) => (Array.isArray(v) ? v : [v]))
+    .map((v) => text(typeof v === "string" ? v : v == null ? "" : String(v)))
+    .filter(Boolean);
+  const releaseNo = [...new Set(ids)].join(", ");
 
   const tags = [...new Set(list(raw.tags).map((t) => text(t).toLowerCase()).filter(Boolean))];
 

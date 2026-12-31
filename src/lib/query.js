@@ -9,18 +9,23 @@ export function parseQuery(q) {
   const groups = [];
   const nots = [];
   let orNext = false;
-  for (const m of (q || "").matchAll(/-?"[^"]+"|\S+/g)) {
+  const clean = (q || "").replace(/[\u201C\u201D]/g, '"'); // curly quotes from Word/phones
+  for (const m of clean.matchAll(/-?"[^"]+"|\S+/g)) {
     let tok = m[0];
     if (tok === "OR") {
       orNext = true;
       continue;
     }
-    const neg = tok.startsWith("-") && tok.length > 1;
+    if (tok === "-") continue; // half-typed exclusion
+    const neg = tok.startsWith("-");
     if (neg) tok = tok.slice(1);
     const term = tok.replace(/^"|"$/g, "").trim().toLowerCase();
     if (!term) continue;
-    if (neg) nots.push(term);
-    else if (orNext && groups.length) groups[groups.length - 1].push(term);
+    if (neg) {
+      nots.push(term);
+      continue; // an exclusion doesn't consume a pending OR
+    }
+    if (orNext && groups.length) groups[groups.length - 1].push(term);
     else groups.push([term]);
     orNext = false;
   }
@@ -40,6 +45,7 @@ export const DEFAULT_FILTERS = {
 };
 
 function matchesBase(r, f, parsed) {
+  if ((f.from || f.to) && !r.date) return false;
   if (f.from && r.date < f.from) return false;
   if (f.to && r.date > f.to) return false;
   if (f.outcome === "settled" && r.settled !== true) return false;

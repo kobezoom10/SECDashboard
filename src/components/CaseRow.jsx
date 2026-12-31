@@ -29,7 +29,7 @@ export default function CaseRow({ record: r, onOpen, onTag, activeTags = [], sho
       </div>
       <div className="right">
         {r.penalty > 0 && <div className="amt">{fmtMoney(r.penalty)}</div>}
-        {r.settled != null && <div className="out">{r.settled ? "Settled" : "Contested"}</div>}
+        {r.settled != null && <div className="out">{r.settled ? "Settled" : "Not settled"}</div>}
       </div>
     </article>
   );

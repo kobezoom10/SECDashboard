@@ -32,6 +32,7 @@ async function post(endpoint, body) {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: KEY },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60_000),
       });
       if (res.ok) return await res.json();
       const msg = `HTTP ${res.status}`;
@@ -49,6 +50,8 @@ async function post(endpoint, body) {
   }
   throw lastErr;
 }
+
+const problems = [];
 
 async function fetchRange(feed, from, to) {
   const { endpoint, dateField } = FEEDS[feed];
@@ -70,17 +73,31 @@ async function fetchRange(feed, from, to) {
     offset += rows.length;
     await sleep(PAUSE_MS);
   }
-  if (total > MAX_FROM) console.warn(`  ! ${feed} ${from}..${to}: ${total} results exceeds the ${MAX_FROM} cap`);
+  if (total >= MAX_FROM) console.warn(`  ! ${feed} ${from}..${to}: ${total} results reaches the ${MAX_FROM} cap`);
+  // Paging on a date-only sort can occasionally skip or repeat rows when many share a timestamp.
+  const unique = new Set(out.map((r) => r?.id ?? JSON.stringify(r))).size;
+  if (total < MAX_FROM && unique < total * 0.99) {
+    throw new Error(`${feed} ${from}..${to}: received ${unique} unique records but the API reported ${total}`);
+  }
   return out;
 }
 
+const dateOf = (r) => String(r?.releasedAt || r?.dateTime || r?.filedAt || "").slice(0, 10);
+
 async function fetchYear(feed, year) {
-  // Split by half-year if a year ever approaches the cap.
-  const whole = await fetchRange(feed, `${year}-01-01`, `${year}-12-31`);
-  if (whole.length < MAX_FROM - PAGE) return whole;
-  const h1 = await fetchRange(feed, `${year}-01-01`, `${year}-06-30`);
-  const h2 = await fetchRange(feed, `${year}-07-01`, `${year}-12-31`);
-  return [...h1, ...h2];
+  // Query a window a few days wider than the year, then keep only records DATED in the year.
+  // That protects against time-zone and end-of-day edge cases at the year boundaries.
+  const lo = `${year - 1}-12-30`;
+  const hi = `${year + 1}-01-02`;
+  let rows = await fetchRange(feed, lo, hi);
+  if (rows.length >= MAX_FROM - PAGE) {
+    // Split by half-year if a year ever approaches the cap.
+    rows = [
+      ...(await fetchRange(feed, lo, `${year}-06-30`)),
+      ...(await fetchRange(feed, `${year}-07-01`, hi)),
+    ];
+  }
+  return rows.filter((r) => dateOf(r).startsWith(String(year)));
 }
 
 function writeShard(feed, year, records) {
@@ -100,22 +117,25 @@ function readManifest() {
 
 const full = process.argv.includes("--full");
 const manifest = readManifest();
-const incremental = !full && manifest;
-const years = [];
-for (let y = incremental ? THIS_YEAR - 1 : FIRST_YEAR; y <= THIS_YEAR; y++) years.push(y);
+const range = (from) => Array.from({ length: THIS_YEAR - from + 1 }, (_, i) => from + i);
 
 const next = manifest || { feeds: {} };
 next.feeds = next.feeds || {};
-console.log(`${incremental ? "Incremental" : "Full"} sync, years ${years[0]}–${years[years.length - 1]}`);
 
 for (const feed of Object.keys(FEEDS)) {
   const state = (next.feeds[feed] = next.feeds[feed] || { years: {} });
+  // A feed with no history yet (new feed, or first run) always gets a full backfill.
+  const hasHistory = Object.keys(state.years).length > 0;
+  const years = !full && manifest && hasHistory ? range(THIS_YEAR - 1) : range(FIRST_YEAR);
+  console.log(`${feed}: ${years.length > 2 ? "full" : "incremental"} sync, ${years[0]}–${years[years.length - 1]}`);
   for (const year of years) {
     const raw = await fetchYear(feed, year);
     const seen = new Set();
     const records = [];
+    let undated = 0;
     for (const r of raw) {
       const n = normalizeRecord(r, feed);
+      if (n && !n.date) undated++;
       if (!n || !n.date || seen.has(n.id)) continue;
       seen.add(n.id);
       records.push(n);
@@ -123,8 +143,11 @@ for (const feed of Object.keys(FEEDS)) {
     records.sort((a, b) => (a.date === b.date ? a.id.localeCompare(b.id) : b.date.localeCompare(a.date)));
 
     const previous = state.years[year] || 0;
-    if (records.length === 0 && previous > 0) {
-      console.warn(`  ! ${feed} ${year}: API returned nothing but ${previous} records exist; keeping old shard`);
+    if (undated) console.warn(`  ! ${feed} ${year}: skipped ${undated} records with no date`);
+    if (previous > 20 && records.length < previous * 0.8) {
+      // A big drop almost always means a partial or failed API response, not real deletions.
+      problems.push(`${feed} ${year}: API returned ${records.length} records but ${previous} are on file`);
+      console.error(`  ! ${problems[problems.length - 1]}; keeping old shard`);
       continue;
     }
     if (records.length > 0) {
@@ -134,6 +157,11 @@ for (const feed of Object.keys(FEEDS)) {
     console.log(`  ${feed} ${year}: ${records.length}`);
   }
   state.total = Object.values(state.years).reduce((s, n) => s + n, 0);
+}
+
+if (problems.length) {
+  console.error("\nSync stopped without writing a manifest because:\n - " + problems.join("\n - "));
+  process.exit(1);
 }
 
 next.generatedAt = new Date().toISOString();

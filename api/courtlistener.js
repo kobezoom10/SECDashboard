@@ -7,20 +7,25 @@ import { requirePost, requireEnv } from "./_lib/http.js";
 
 const BASE = "https://www.courtlistener.com/api/rest/v4/search/";
 const PARAM_NAME = /^[A-Za-z0-9_]{1,40}$/;
+const MAX_PARAMS = 15;
+const ALLOWED_TYPES = new Set(["d", "r", "rd"]);
 
 export default async function handler(req, res) {
   if (!requirePost(req, res)) return;
   const token = requireEnv(res, "COURTLISTENER_API_KEY");
   if (!token) return;
 
-  const { params = {}, debug = false } = req.body || {};
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const params = body.params && typeof body.params === "object" && !Array.isArray(body.params) ? body.params : {};
+  const debug = body.debug === true;
+
   const url = new URL(BASE);
-  for (const [k, v] of Object.entries(params)) {
+  for (const [k, v] of Object.entries(params).slice(0, MAX_PARAMS)) {
     if (!PARAM_NAME.test(k)) continue;
-    if (v === undefined || v === null || v === "") continue;
+    if (v === undefined || v === null || v === "" || typeof v === "object") continue;
     url.searchParams.set(k, String(v).slice(0, 500));
   }
-  if (!url.searchParams.has("type")) url.searchParams.set("type", "d");
+  if (!ALLOWED_TYPES.has(url.searchParams.get("type"))) url.searchParams.set("type", "d");
 
   try {
     const upstream = await fetch(url, {
@@ -50,7 +55,7 @@ export default async function handler(req, res) {
       cause: r.cause || "",
       suitNature: r.suitNature || "",
       parties: Array.isArray(r.party) ? r.party.slice(0, 6) : [],
-      url: r.absolute_url ? `https://www.courtlistener.com${r.absolute_url}` : "",
+      url: typeof r.absolute_url === "string" && /^\/[^/]/.test(r.absolute_url) ? `https://www.courtlistener.com${r.absolute_url}` : "",
     }));
 
     return res.status(200).json({

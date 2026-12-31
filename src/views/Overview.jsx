@@ -19,9 +19,10 @@ export default function Overview({ onOpen, onExplore }) {
   const m = useMemo(() => {
     if (state.status !== "ready") return null;
     const all = state.records;
-    const latest = all.reduce((mx, r) => (r.date > mx ? r.date : mx), "");
-    const year = latest.slice(0, 4);
     const enf = state.byFeed.enforcement || [];
+    const latest = enf.reduce((mx, r) => (r.date > mx ? r.date : mx), "");
+    if (!latest) return null;
+    const year = latest.slice(0, 4);
     const enfYear = enf.filter((r) => r.date.startsWith(year));
     const known = enfYear.filter((r) => r.settled != null);
     const settledShare = known.length ? Math.round((100 * known.filter((r) => r.settled).length) / known.length) : null;
@@ -37,12 +38,14 @@ export default function Overview({ onOpen, onExplore }) {
 
     const cut1 = shiftDays(latest, -365);
     const cut2 = shiftDays(latest, -730);
-    const recent = tagCounts(all.filter((r) => r.date > cut1));
-    const prior = new Map(tagCounts(all.filter((r) => r.date > cut2 && r.date <= cut1)));
+    // Tags are counted within enforcement actions only: the same action often appears in several
+    // feeds, and each feed uses its own tags, so mixing them would double count.
+    const recent = tagCounts(enf.filter((r) => r.date > cut1));
+    const prior = new Map(tagCounts(enf.filter((r) => r.date > cut2 && r.date <= cut1)));
     const rising = recent.slice(0, 8).map(([tag, n]) => ({ tag, n, prev: prior.get(tag) || 0 }));
 
     const newest = [...all].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
-    return { latest, year, enfYear, settledShare, topTag, years, rising, newest, penalties: enfYear.reduce((s, r) => s + r.penalty, 0) };
+    return { latest, year, enfYear, knownOutcomes: known.length, settledShare, topTag, years, rising, newest, penalties: enfYear.reduce((s, r) => s + r.penalty, 0) };
   }, [state]);
 
   return (
@@ -53,19 +56,22 @@ export default function Overview({ onOpen, onExplore }) {
       </div>
       <ModeBanner state={state} />
       <LoadState state={state}>
+        {state.status === "ready" && !m && (
+          <div className="empty"><h3>No data yet</h3><p>Run the "Sync SEC data" workflow, then reload.</p></div>
+        )}
         {m && (
           <>
             <div className="grid cols-4">
               <Stat label={`Enforcement actions, ${m.year}`} value={fmtInt(m.enfYear.length)} note={`through ${m.latest}`} />
-              <Stat label={`Penalties, ${m.year}`} value={fmtMoney(m.penalties)} note="enforcement actions" />
-              <Stat label="Settled share" value={m.settledShare == null ? "—" : `${m.settledShare}%`} note={`${m.year}, where outcome is known`} />
+              <Stat label={`Amounts ordered, ${m.year}`} value={fmtMoney(m.penalties)} note="penalties, disgorgement, interest as listed" />
+              <Stat label="Settled share" value={m.settledShare == null ? "—" : `${m.settledShare}%`} note={`${m.year}, of ${fmtInt(m.knownOutcomes)} with a stated outcome`} />
               <Stat text label="Most common tag" value={m.topTag ? m.topTag[0] : "—"} note={m.topTag ? `${m.topTag[1]} actions in ${m.year}` : ""} />
             </div>
 
             <div className="grid cols-main" style={{ marginTop: 16 }}>
               <section className="card">
                 <h2>Actions per year</h2>
-                <div className="sub">By source. {m.year} is a partial year.</div>
+                <div className="sub">Records by source. The same action can appear in more than one source. {m.year} is a partial year.</div>
                 <YearChart
                   data={m.years}
                   series={FEED_ORDER.map((f) => ({ key: f, name: FEEDS[f].short, color: FEED_COLOR[f] }))}
@@ -75,7 +81,7 @@ export default function Overview({ onOpen, onExplore }) {
 
               <section className="card">
                 <h2>Most active tags</h2>
-                <div className="sub">Last 12 months, compared with the 12 before</div>
+                <div className="sub">Enforcement actions, last 12 months vs. the 12 before</div>
                 <ul className="bars">
                   {m.rising.map(({ tag, n, prev }) => {
                     const max = m.rising[0].n;
@@ -87,7 +93,7 @@ export default function Overview({ onOpen, onExplore }) {
                           <div className="track"><div className="fill" style={{ width: `${(100 * n) / max}%` }} /></div>
                         </button>
                         <span className="n">{fmtInt(n)}</span>
-                        <span className={`n delta ${change > 0 ? "up" : "down"}`}>
+                        <span className={`n delta ${change != null && change > 0 ? "up" : "down"}`}>
                           {change == null ? "new" : `${change > 0 ? "+" : ""}${change}%`}
                         </span>
                       </li>

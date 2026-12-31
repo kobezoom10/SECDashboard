@@ -6,7 +6,8 @@ const axis = { fill: "#9aa5b5", fontSize: 12 };
 // Multi-series line chart over years. series: [{key, name, color}]
 export default function YearChart({ data, series, height = 260, fmt }) {
   return (
-    <div className="chartbox" role="img" aria-label="Line chart by year">
+    <div className="chartbox">
+      <div role="img" aria-label="Line chart by year. A table of the same numbers follows.">
       <ResponsiveContainer width="100%" height={height}>
         <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: -8 }}>
           <CartesianGrid stroke="#202833" vertical={false} />
@@ -19,6 +20,7 @@ export default function YearChart({ data, series, height = 260, fmt }) {
           ))}
         </LineChart>
       </ResponsiveContainer>
+      </div>
       <details className="tableview">
         <summary>View as table</summary>
         <div className="scroll">

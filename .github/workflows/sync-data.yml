@@ -10,15 +10,14 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-
 concurrency:
   group: sync-data
   cancel-in-progress: false
 
 jobs:
   sync:
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -39,5 +38,6 @@ jobs:
             echo "No data changes."
           else
             git commit -m "Sync SEC data $(date -u +%F)"
+            git pull --rebase origin "${GITHUB_REF_NAME}"
             git push
           fi

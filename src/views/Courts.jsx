@@ -84,7 +84,13 @@ export default function Courts() {
 
   const run = async (cursor, nextTrail = [""]) => {
     setBusy(true);
-    const r = await call(buildParams(cursor), true);
+    let r;
+    try {
+      r = await call(buildParams(cursor), true);
+    } catch {
+      setBusy(false);
+      return setOut({ error: "Could not reach the server. Check your connection and try again." });
+    }
     setBusy(false);
     setTrail(nextTrail);
     if (!r.body) return setOut({ error: `Server returned HTTP ${r.httpStatus} with no readable body.` });
@@ -103,7 +109,12 @@ export default function Courts() {
   const runDiagnostics = async () => {
     setDiag([]);
     for (const [label, params] of DIAGNOSTICS) {
-      const r = await call(params, true);
+      let r;
+      try {
+        r = await call(params, true);
+      } catch {
+        r = { ok: false, httpStatus: 0, body: { error: "network error" } };
+      }
       const row = {
         label,
         http: r.body?._debug?.status ?? r.httpStatus,
