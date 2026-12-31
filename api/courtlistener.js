@@ -1,105 +1,66 @@
+// CourtListener search proxy.
+// The browser sends { params: {...search params...}, debug?: true }.
+// We call the fixed v4 search endpoint with those params and the secret token.
+// With debug on, the response also includes the exact upstream URL, status and a raw sample,
+// so zero-result problems can be diagnosed from the site itself instead of guessed at.
+import { requirePost, requireEnv } from "./_lib/http.js";
+
+const BASE = "https://www.courtlistener.com/api/rest/v4/search/";
+const PARAM_NAME = /^[A-Za-z0-9_]{1,40}$/;
+
 export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
+  if (!requirePost(req, res)) return;
+  const token = requireEnv(res, "COURTLISTENER_API_KEY");
+  if (!token) return;
+
+  const { params = {}, debug = false } = req.body || {};
+  const url = new URL(BASE);
+  for (const [k, v] of Object.entries(params)) {
+    if (!PARAM_NAME.test(k)) continue;
+    if (v === undefined || v === null || v === "") continue;
+    url.searchParams.set(k, String(v).slice(0, 500));
   }
+  if (!url.searchParams.has("type")) url.searchParams.set("type", "d");
 
   try {
-    const { query, cursor, size = 20 } = req.body;
-
-    const baseQuery =
-      query ||
-      '"securities fraud" OR "accounting fraud" OR "wire fraud" OR "insider trading"';
-
-    const params = new URLSearchParams({
-      type: "d", // d = federal cases/dockets
-      q: baseQuery,
+    const upstream = await fetch(url, {
+      headers: { Authorization: `Token ${token}`, Accept: "application/json" },
     });
+    const raw = await upstream.text();
+    const dbg = debug ? { upstream: url.toString(), status: upstream.status, sample: raw.slice(0, 1500) } : undefined;
 
-    // If CourtListener supports page_size on this search route in your usage, keep it.
-    // If not, remove it and rely on default pagination.
-    params.set("page_size", String(size));
-
-    if (cursor) {
-      params.set("cursor", cursor);
+    if (!upstream.ok) {
+      console.error("CourtListener", upstream.status, raw.slice(0, 300));
+      return res.status(502).json({ error: `CourtListener returned ${upstream.status}`, _debug: dbg });
     }
 
-    
-const url = `https://www.courtlistener.com/api/rest/v4/search/?type=d&q=${encodeURIComponent(baseQuery)}&page_size=${size}`;
-
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Token ${process.env.COURTLISTENER_API_KEY}`,
-        Accept: "application/json",
-      },
-    });
-
-    const text = await response.text();
-    console.log("CourtListener status:", response.status);
-    console.log("CourtListener sample:", text.slice(0, 500));
-
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: "CourtListener request failed",
-        details: text,
-      });
+    let data;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      return res.status(502).json({ error: "CourtListener sent a response that was not JSON", _debug: dbg });
     }
 
-    const data = JSON.parse(text);
-
-    const items = (data.results || []).map((item) => ({
-      id: String(item.id || item.docket_id || crypto.randomUUID()),
-      title: item.caseName || item.caseNameFull || "Federal Case",
-      releasedAt: item.dateFiled || item.dateArgued || null,
-      url: item.absolute_url
-        ? `https://www.courtlistener.com${item.absolute_url}`
-        : null,
-      summary: [
-        item.court ? `Court: ${item.court}` : null,
-        item.docketNumber ? `Docket: ${item.docketNumber}` : null,
-        item.cause ? `Cause: ${item.cause}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      tags: extractTags(
-        `${item.caseName || ""} ${item.caseNameFull || ""} ${item.cause || ""}`
-      ),
-      entities: [],
-      source: "CourtListener",
+    const results = (Array.isArray(data.results) ? data.results : []).map((r) => ({
+      id: String(r.docket_id ?? r.id ?? r.cluster_id ?? r.absolute_url ?? Math.random()),
+      title: r.caseName || r.caseNameFull || "Untitled case",
+      date: String(r.dateFiled || r.dateArgued || "").slice(0, 10),
+      court: r.court || "",
+      docketNumber: r.docketNumber || "",
+      cause: r.cause || "",
+      suitNature: r.suitNature || "",
+      parties: Array.isArray(r.party) ? r.party.slice(0, 6) : [],
+      url: r.absolute_url ? `https://www.courtlistener.com${r.absolute_url}` : "",
     }));
 
     return res.status(200).json({
-      total: { value: data.count || items.length },
+      count: data.count ?? results.length,
       next: data.next || null,
-      previous: data.previous || null,
-      data: items,
+      results,
+      _debug: dbg,
     });
-  } catch (error) {
-    console.error("CourtListener error:", error);
-    return res.status(500).json({ error: error.message });
+  } catch (e) {
+    console.error("CourtListener proxy failed", e);
+    return res.status(502).json({ error: "Could not reach CourtListener" });
   }
-}
-
-function extractTags(text) {
-  const lower = text.toLowerCase();
-  const tagMap = [
-    ["securities fraud", "securities fraud"],
-    ["insider trading", "insider trading"],
-    ["ponzi", "ponzi scheme"],
-    ["bribery", "bribery"],
-    ["fcpa", "FCPA"],
-    ["accounting fraud", "accounting fraud"],
-    ["wire fraud", "wire fraud"],
-    ["money laundering", "money laundering"],
-    ["embezzlement", "embezzlement"],
-    ["tax fraud", "tax fraud"],
-    ["bank fraud", "bank fraud"],
-    ["crypto", "crypto"],
-    ["investment fraud", "investment fraud"],
-    ["financial fraud", "financial fraud"],
-    ["white collar", "white collar"],
-    ["false statements", "false statements"],
-    ["conspiracy", "conspiracy"],
-  ];
-  return tagMap.filter(([k]) => lower.includes(k)).map(([, v]) => v).slice(0, 3);
 }

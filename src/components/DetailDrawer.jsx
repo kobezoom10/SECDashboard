@@ -1,0 +1,123 @@
+import { useEffect, useRef, useState } from "react";
+import { FEEDS } from "../../shared/normalize.js";
+import { citation, edgarLink, fmtDate, fmtMoney } from "../lib/format.js";
+import { FeedName, Tag } from "./ui.jsx";
+
+export default function DetailDrawer({ record: r, onClose, onTag }) {
+  const closeRef = useRef(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    closeRef.current?.focus();
+    const onKey = (e) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(citation(r, FEEDS[r.feed]?.label || r.feed));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      window.prompt("Copy this citation:", citation(r, FEEDS[r.feed]?.label || r.feed));
+    }
+  };
+
+  return (
+    <>
+      <div className="scrim" onClick={onClose} />
+      <aside className="drawer" role="dialog" aria-modal="true" aria-label={r.title}>
+        <div className="top">
+          <span style={{ display: "inline-flex", gap: 10, alignItems: "center" }}>
+            <FeedName feed={r.feed} />
+            <span>{fmtDate(r.date)}</span>
+          </span>
+          <button ref={closeRef} className="btn small" onClick={onClose}>Close</button>
+        </div>
+
+        <h2>{r.title}</h2>
+
+        {r.tags.length > 0 && (
+          <div className="chips" style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 14 }}>
+            {r.tags.map((t) => (
+              <Tag key={t} onClick={() => onTag(t)}>{t}</Tag>
+            ))}
+          </div>
+        )}
+
+        {r.summary && (
+          <div className="sec">
+            <h3>Summary</h3>
+            <p className="body">{r.summary}</p>
+          </div>
+        )}
+
+        <div className="sec">
+          <h3>Details</h3>
+          <dl className="kv">
+            {r.releaseNo && (<><dt>Release</dt><dd>{r.releaseNo}</dd></>)}
+            {r.settled != null && (<><dt>Outcome</dt><dd>{r.settled ? "Settled" : "Contested"}</dd></>)}
+            {r.penalty > 0 && (<><dt>Total penalties</dt><dd>{fmtMoney(r.penalty)}</dd></>)}
+          </dl>
+        </div>
+
+        {r.penalties.length > 0 && (
+          <div className="sec">
+            <h3>Penalties</h3>
+            <ul className="plist">
+              {r.penalties.map((p, i) => (
+                <li key={i}><span>{p.on || "Unspecified"}</span><b>{fmtMoney(p.amount)}</b></li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {r.entities.length > 0 && (
+          <div className="sec">
+            <h3>Parties</h3>
+            <ul className="plist">
+              {r.entities.map((e, i) => (
+                <li key={i}>
+                  <span>{e.name}</span>
+                  <span>
+                    {e.ticker && <b>{e.ticker}</b>}
+                    {e.cik && (
+                      <>
+                        {" "}
+                        <a href={edgarLink(e.cik)} target="_blank" rel="noreferrer">EDGAR</a>
+                      </>
+                    )}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {r.sections.length > 0 && (
+          <div className="sec">
+            <h3>Violated provisions</h3>
+            <ul className="plist">{r.sections.map((s, i) => <li key={i}><span>{s}</span></li>)}</ul>
+          </div>
+        )}
+
+        {r.relief.length > 0 && (
+          <div className="sec">
+            <h3>Relief sought</h3>
+            <ul className="plist">{r.relief.map((s, i) => <li key={i}><span>{s}</span></li>)}</ul>
+          </div>
+        )}
+
+        <div className="actions">
+          {r.url && (
+            <a className="btn primary" href={r.url} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>
+              Open on SEC.gov
+            </a>
+          )}
+          <button className="btn" onClick={copy}>{copied ? "Copied" : "Copy citation"}</button>
+        </div>
+      </aside>
+    </>
+  );
+}
