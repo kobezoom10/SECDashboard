@@ -1,105 +1,88 @@
-export default async function handler(req, res) {
-  if (req.method !== "POST") {
-    return res.status(405).json({ error: "Method not allowed" });
-  }
+// CourtListener docket search. The browser sends { params }, we add the secret token.
+// CourtListener allows 5 requests a minute, 50 an hour and 125 a day on a free account, so answers are
+// cached, identical simultaneous searches share one request, and a 429 is passed on with the wait time.
+import { requireEnv, requirePost } from "./_lib/http.js";
 
+const BASE = "https://www.courtlistener.com/api/rest/v4/search/";
+const ALLOWED = ["q", "type", "order_by", "filed_after", "filed_before", "court", "cursor"];
+const TYPES = new Set(["d", "r"]); // d = docket details only, r = also the text of filings
+const TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_CACHED = 200;
+const cache = new Map();
+const inFlight = new Map();
+
+// Only this site's own pages may spend the daily allowance. A script can fake this header; it stops casual reuse.
+function fromThisSite(req) {
   try {
-    const { query, cursor, size = 20 } = req.body;
-
-    const baseQuery =
-      query ||
-      '"securities fraud" OR "accounting fraud" OR "wire fraud" OR "insider trading"';
-
-    const params = new URLSearchParams({
-      type: "d", // d = federal cases/dockets
-      q: baseQuery,
-    });
-
-    // If CourtListener supports page_size on this search route in your usage, keep it.
-    // If not, remove it and rely on default pagination.
-    params.set("page_size", String(size));
-
-    if (cursor) {
-      params.set("cursor", cursor);
-    }
-
-    
-const url = `https://www.courtlistener.com/api/rest/v4/search/?type=d&q=${encodeURIComponent(baseQuery)}&page_size=${size}`;
-
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Token ${process.env.COURTLISTENER_API_KEY}`,
-        Accept: "application/json",
-      },
-    });
-
-    const text = await response.text();
-    console.log("CourtListener status:", response.status);
-    console.log("CourtListener sample:", text.slice(0, 500));
-
-    if (!response.ok) {
-      return res.status(response.status).json({
-        error: "CourtListener request failed",
-        details: text,
-      });
-    }
-
-    const data = JSON.parse(text);
-
-    const items = (data.results || []).map((item) => ({
-      id: String(item.id || item.docket_id || crypto.randomUUID()),
-      title: item.caseName || item.caseNameFull || "Federal Case",
-      releasedAt: item.dateFiled || item.dateArgued || null,
-      url: item.absolute_url
-        ? `https://www.courtlistener.com${item.absolute_url}`
-        : null,
-      summary: [
-        item.court ? `Court: ${item.court}` : null,
-        item.docketNumber ? `Docket: ${item.docketNumber}` : null,
-        item.cause ? `Cause: ${item.cause}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · "),
-      tags: extractTags(
-        `${item.caseName || ""} ${item.caseNameFull || ""} ${item.cause || ""}`
-      ),
-      entities: [],
-      source: "CourtListener",
-    }));
-
-    return res.status(200).json({
-      total: { value: data.count || items.length },
-      next: data.next || null,
-      previous: data.previous || null,
-      data: items,
-    });
-  } catch (error) {
-    console.error("CourtListener error:", error);
-    return res.status(500).json({ error: error.message });
+    const host = new URL(req.headers.origin).host;
+    return host === req.headers["x-forwarded-host"] || host === req.headers.host;
+  } catch {
+    return false;
   }
 }
 
-function extractTags(text) {
-  const lower = text.toLowerCase();
-  const tagMap = [
-    ["securities fraud", "securities fraud"],
-    ["insider trading", "insider trading"],
-    ["ponzi", "ponzi scheme"],
-    ["bribery", "bribery"],
-    ["fcpa", "FCPA"],
-    ["accounting fraud", "accounting fraud"],
-    ["wire fraud", "wire fraud"],
-    ["money laundering", "money laundering"],
-    ["embezzlement", "embezzlement"],
-    ["tax fraud", "tax fraud"],
-    ["bank fraud", "bank fraud"],
-    ["crypto", "crypto"],
-    ["investment fraud", "investment fraud"],
-    ["financial fraud", "financial fraud"],
-    ["white collar", "white collar"],
-    ["false statements", "false statements"],
-    ["conspiracy", "conspiracy"],
-  ];
-  return tagMap.filter(([k]) => lower.includes(k)).map(([, v]) => v).slice(0, 3);
+async function search(url, token) {
+  const upstream = await fetch(url, {
+    headers: { Authorization: `Token ${token}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (upstream.status === 429) {
+    const wait = Number.parseInt(upstream.headers.get("retry-after"), 10);
+    return { status: 429, body: { error: "CourtListener's request limit was reached.", retryAfter: wait > 0 ? wait : null } };
+  }
+  if (!upstream.ok) {
+    console.error("CourtListener", upstream.status, (await upstream.text()).slice(0, 300));
+    return { status: 502, body: { error: `CourtListener returned ${upstream.status}` } };
+  }
+  const data = await upstream.json();
+  let next = null;
+  try {
+    next = new URL(data.next).searchParams.get("cursor");
+  } catch {
+    /* last page */
+  }
+  const results = (Array.isArray(data.results) ? data.results : []).map((r, i) => ({
+    id: String(r.docket_id ?? r.docket_absolute_url ?? r.absolute_url ?? i),
+    title: r.caseName || r.case_name_full || "Untitled case",
+    date: String(r.dateFiled || "").slice(0, 10),
+    closed: String(r.dateTerminated || "").slice(0, 10),
+    court: r.court || "",
+    docketNumber: r.docketNumber || "",
+    cause: r.cause || "",
+    suitNature: r.suitNature || "",
+    url: [r.docket_absolute_url, r.absolute_url].filter((u) => typeof u === "string" && /^\/[^/]/.test(u)).map((u) => `https://www.courtlistener.com${u}`)[0] || "",
+  }));
+  return { status: 200, body: { count: data.count ?? results.length, next, results } };
+}
+
+export default async function handler(req, res) {
+  if (!requirePost(req, res)) return;
+  if (!fromThisSite(req)) return res.status(403).json({ error: "Not allowed" });
+  const token = requireEnv(res, "COURTLISTENER_API_KEY");
+  if (!token) return;
+
+  const params = req.body?.params && typeof req.body.params === "object" ? req.body.params : {};
+  const url = new URL(BASE);
+  for (const k of ALLOWED) {
+    const v = params[k];
+    if (typeof v === "string" && v.trim()) url.searchParams.set(k, v.trim().slice(0, 500));
+  }
+  if (!url.searchParams.get("q")) return res.status(400).json({ error: "Enter something to search for" });
+  if (!TYPES.has(url.searchParams.get("type"))) url.searchParams.set("type", "d");
+
+  const key = url.search;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < TTL_MS) return res.status(200).json(hit.body);
+  try {
+    if (!inFlight.has(key)) inFlight.set(key, search(url, token).finally(() => inFlight.delete(key)));
+    const { status, body } = await inFlight.get(key);
+    if (status === 200) {
+      if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value);
+      cache.set(key, { at: Date.now(), body });
+    }
+    return res.status(status).json(body);
+  } catch (e) {
+    console.error("CourtListener proxy failed", e);
+    return res.status(502).json({ error: "Could not reach CourtListener. It may be slow right now, so try again in a minute." });
+  }
 }
