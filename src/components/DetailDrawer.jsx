@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { looksCorporate } from "../../shared/companies.js";
 import { FEEDS } from "../../shared/normalize.js";
-import { citation, edgarLink, fmtDate, fmtMoney } from "../lib/format.js";
+import { citation, fmtDate, fmtMoney } from "../lib/format.js";
 import { FeedName, Tag } from "./ui.jsx";
 
-export default function DetailDrawer({ record: r, onClose, onTag }) {
+export default function DetailDrawer({ record: r, onClose, onTag, onCompany }) {
   const closeRef = useRef(null);
   const [copied, setCopied] = useState(false);
 
@@ -92,16 +93,15 @@ export default function DetailDrawer({ record: r, onClose, onTag }) {
             <ul className="plist">
               {r.entities.map((e, i) => (
                 <li key={i}>
-                  <span>{e.name}</span>
                   <span>
-                    {e.ticker && <b>{e.ticker}</b>}
-                    {e.cik && (
-                      <>
-                        {" "}
-                        <a href={edgarLink(e.cik)} target="_blank" rel="noreferrer">EDGAR</a>
-                      </>
+                    {looksCorporate(e) ? (
+                      <button type="button" className="textlink" onClick={() => onCompany({ cik: e.cik || "", name: e.name })}>{e.name}</button>
+                    ) : (
+                      e.name
                     )}
+                    {e.role && <span className="role">{e.role}</span>}
                   </span>
+                  {e.ticker && <b>{e.ticker}</b>}
                 </li>
               ))}
             </ul>

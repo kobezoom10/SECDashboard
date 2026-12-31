@@ -42,3 +42,12 @@ export function citation(r, feedLabel) {
   const parts = [r.title, feedLabel, r.releaseNo && `Release ${r.releaseNo}`, fmtDate(r.date), r.url].filter(Boolean);
   return parts.join(", ");
 }
+
+// Signed, with currency: "-$1.2B", "EUR 340M". Used for reported financials, where negatives and zero are real values.
+export function fmtAmount(n, currency = "USD") {
+  if (n == null || !Number.isFinite(n)) return "\u2014";
+  const body = n === 0 ? "$0" : fmtMoney(Math.abs(n));
+  return (n < 0 ? "-" : "") + (currency === "USD" ? body : body.replace("$", `${currency} `));
+}
+
+export const fmtPct = (v, digits = 0) => (v == null || !Number.isFinite(v) ? "\u2014" : `${(v * 100).toFixed(digits)}%`);

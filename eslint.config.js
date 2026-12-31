@@ -27,7 +27,7 @@ export default defineConfig([
     },
   },
   {
-    files: ['api/**/*.js', 'scripts/**/*.mjs', 'shared/**/*.js'],
+    files: ['api/**/*.js', 'scripts/**/*.mjs', 'tests/**/*.mjs', 'shared/**/*.js'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
 ])

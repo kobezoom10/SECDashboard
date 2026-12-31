@@ -21,7 +21,14 @@ export default function Sources() {
           Enforcement actions, litigation releases, administrative proceedings, and AAERs come from sec-api.io, which
           structures the SEC's own releases. A scheduled job copies them nightly. Tags are assigned by sec-api.io, not
           by the SEC, so treat them as a navigation aid and read the underlying release before relying on one.
+          Company profiles, filings and financials come straight from SEC EDGAR when you open a company.
           Court dockets come from CourtListener.
+        </p>
+        <h2 style={{ marginTop: 18 }}>What leaves your browser</h2>
+        <p className="sub" style={{ maxWidth: "70ch", marginTop: 6 }}>
+          Searching SEC cases and company names happens entirely in your browser. Opening a company page sends its CIK
+          through this site's server to sec.gov. Searching Courts sends your search text to CourtListener.
+          Keep confidential client names out of anything that is sent.
         </p>
       </section>
       <section className="card">

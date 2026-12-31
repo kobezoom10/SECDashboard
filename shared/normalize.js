@@ -29,6 +29,7 @@ export const FEEDS = {
 };
 
 const MAX_SUMMARY = 700;
+const MAX_PARTIES = 25;
 
 const text = (v) => (typeof v === "string" ? v.trim() : "");
 
@@ -77,14 +78,25 @@ export function normalizeRecord(raw, feed) {
 
   const date = text(raw.releasedAt || raw.dateTime || raw.filedAt).slice(0, 10);
 
-  const entities = list(raw.entities)
-    .filter((e) => e && nameOf(e))
-    .slice(0, 10)
-    .map((e) => ({
-      name: nameOf(e),
-      ...(text(e.ticker) ? { ticker: e.ticker.trim() } : {}),
-      ...(e.cik ? { cik: String(e.cik).replace(/^0+/, "") } : {}),
-    }));
+  // Respondents (admin feed, AAERs) are parties too. Add any that the entities list left out.
+  const seen = new Set();
+  const parties = [
+    ...list(raw.entities),
+    ...list(raw.respondents).map((r) => (typeof r === "string" ? { name: r, role: "respondent" } : r && { role: "respondent", ...r })),
+  ].filter((e) => {
+    const key = nameOf(e).toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  // role and type matter: "named in a case" is not "charged in a case".
+  const entities = parties.slice(0, MAX_PARTIES).map((e) => ({
+    name: nameOf(e),
+    ...(text(e.ticker) ? { ticker: e.ticker.trim() } : {}),
+    ...(e.cik ? { cik: String(e.cik).replace(/^0+/, "") } : {}),
+    ...(text(e.role) ? { role: text(e.role).toLowerCase() } : {}),
+    ...(text(e.type) ? { type: text(e.type).toLowerCase() } : {}),
+  }));
 
   const respondentNames = list(raw.respondents).map(nameOf).filter(Boolean);
   const entityNames = entities.map((e) => e.name);

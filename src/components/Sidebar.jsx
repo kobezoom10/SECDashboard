@@ -4,8 +4,9 @@ import { Icon } from "./ui.jsx";
 const ITEMS = [
   ["overview", "Overview"],
   ["search", "Search"],
+  ["companies", "Companies"],
   ["trends", "Trends"],
-  ["courts", "Court Cases"],
+  ["courts", "Courts"],
   ["sources", "Sources"],
 ];
 
