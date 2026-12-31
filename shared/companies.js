@@ -90,7 +90,7 @@ function matchEntity(e, cik, names, cores, stems) {
 }
 
 const RANK = { cik: 4, name: 3, affiliate: 2, review: 1 };
-const CHARGED = new Set(["defendant", "respondent"]);
+const CHARGED = new Set(["defendant", "respondent", "co-defendant", "corporate defendant", "entity defendant"]) /* not relief defendants: they hold proceeds but are not accused */;
 export const isCharged = (role) => CHARGED.has(role);
 // A confirmed party that was charged beats a confirmed party that was only mentioned, however each was matched.
 const score = (how, party) => RANK[how] + (RANK[how] >= 3 && isCharged(party.role) ? 10 : 0);

@@ -1,254 +1,121 @@
-import { useState } from "react";
-import { fmtDate, fmtInt } from "../lib/format.js";
+import { useRef, useState } from "react";
+import Dockets from "../components/Dockets.jsx";
 import { LoadingRows } from "../components/ui.jsx";
+import { searchDockets } from "../lib/courts.js";
+import { fmtInt } from "../lib/format.js";
 
+// Topics rarely appear in a docket's own details, so those presets search the filings too.
 const PRESETS = [
-  ["Securities fraud", "securities fraud"],
-  ["Accounting fraud", '"accounting fraud"'],
-  ["Insider trading", '"insider trading"'],
-  ["FCPA", "FCPA OR \"Foreign Corrupt Practices\""],
-  ["Ponzi scheme", '"Ponzi scheme"'],
-  ["Wire fraud", '"wire fraud"'],
+  ["SEC cases", '"Securities and Exchange Commission"', "d"],
+  ["Accounting fraud", '"accounting fraud"', "r"],
+  ["Insider trading", '"insider trading"', "r"],
+  ["Revenue recognition", '"revenue recognition" AND "securities fraud"', "r"],
+  ["FCPA", '"Foreign Corrupt Practices Act"', "r"],
+  ["Ponzi scheme", '"Ponzi scheme"', "r"],
 ];
-
-const pad = (n) => String(n).padStart(2, "0");
-function formatDate(iso, style) {
-  if (!iso) return "";
-  const [y, m, d] = iso.split("-");
-  return style === "us" ? `${m}/${d}/${y}` : `${y}-${pad(m)}-${pad(d)}`;
-}
-
-async function call(params, debug = true) {
-  const res = await fetch("/api/courtlistener", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ params, debug }),
-  });
-  let body = null;
-  try {
-    body = await res.json();
-  } catch {
-    /* non-JSON */
-  }
-  return { ok: res.ok, httpStatus: res.status, body };
-}
-
-function parseExtra(text) {
-  const out = {};
-  for (const line of text.split("\n")) {
-    const i = line.indexOf("=");
-    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
-  }
-  return out;
-}
-
-const DIAG_Q = "securities fraud";
-const DIAGNOSTICS = [
-  ["Baseline: dockets (type=d)", { type: "d", q: DIAG_Q }],
-  ["+ order_by=dateFiled desc", { type: "d", q: DIAG_Q, order_by: "dateFiled desc" }],
-  ["+ order_by=score desc", { type: "d", q: DIAG_Q, order_by: "score desc" }],
-  ["+ filed_after (MM/DD/YYYY)", { type: "d", q: DIAG_Q, filed_after: "01/01/2022" }],
-  ["+ filed_after (YYYY-MM-DD)", { type: "d", q: DIAG_Q, filed_after: "2022-01-01" }],
-  ["dateFiled range inside q", { type: "d", q: `${DIAG_Q} AND dateFiled:[2022-01-01 TO 2024-12-31]` }],
-  ["Baseline: RECAP (type=r)", { type: "r", q: DIAG_Q }],
-  ["RECAP + order_by dateFiled desc", { type: "r", q: DIAG_Q, order_by: "dateFiled desc" }],
-  ["RECAP + filed_after (MM/DD/YYYY)", { type: "r", q: DIAG_Q, filed_after: "01/01/2022" }],
-  ["Dockets + court=nysd", { type: "d", q: DIAG_Q, court: "nysd" }],
-];
+const START = { q: "", type: "d", order_by: "dateFiled desc", filed_after: "", filed_before: "", court: "" };
 
 export default function Courts() {
-  const [q, setQ] = useState(PRESETS[0][1]);
-  const [order, setOrder] = useState("dateFiled desc");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [dateStyle, setDateStyle] = useState("us");
-  const [court, setCourt] = useState("");
-  const [extra, setExtra] = useState("");
-  const [showDebug, setShowDebug] = useState(true);
+  const [form, setForm] = useState(START);
+  const [ran, setRan] = useState(null); // the search the results belong to, so paging ignores half-edited fields
+  const [trail, setTrail] = useState([""]); // cursor of each page visited; last = current page
+  const [state, setState] = useState({ status: "idle" });
+  const latest = useRef(0);
+  const set = (patch) => setForm((f) => ({ ...f, ...patch }));
 
-  const [busy, setBusy] = useState(false);
-  const [out, setOut] = useState(null); // { count, results, next, debug, error }
-  const [trail, setTrail] = useState([""]); // cursor used for each page visited; last = current page
-  const [diag, setDiag] = useState(null);
-
-  const buildParams = (cursor) => ({
-    type: "d",
-    q,
-    order_by: order,
-    filed_after: formatDate(from, dateStyle),
-    filed_before: formatDate(to, dateStyle),
-    court,
-    cursor,
-    ...parseExtra(extra),
-  });
-
-  const run = async (cursor, nextTrail = [""]) => {
-    setBusy(true);
-    let r;
+  const run = async (search, pages) => {
+    const id = ++latest.current;
+    setState({ status: "loading" });
     try {
-      r = await call(buildParams(cursor), true);
-    } catch {
-      setBusy(false);
-      return setOut({ error: "Could not reach the server. Check your connection and try again." });
-    }
-    setBusy(false);
-    setTrail(nextTrail);
-    if (!r.body) return setOut({ error: `Server returned HTTP ${r.httpStatus} with no readable body.` });
-    if (!r.ok) return setOut({ error: r.body.error || `HTTP ${r.httpStatus}`, debug: r.body._debug });
-    setOut({ count: r.body.count, results: r.body.results, next: r.body.next, debug: r.body._debug });
-  };
-
-  const cursorOf = (next) => {
-    try {
-      return new URL(next).searchParams.get("cursor");
-    } catch {
-      return null;
+      const data = await searchDockets({ ...search, cursor: pages.at(-1) });
+      if (id !== latest.current) return;
+      setRan(search);
+      setTrail(pages);
+      setState({ status: "ready", data });
+    } catch (e) {
+      if (id === latest.current) setState({ status: "error", error: e.message });
     }
   };
-
-  const runDiagnostics = async () => {
-    setDiag([]);
-    for (const [label, params] of DIAGNOSTICS) {
-      let r;
-      try {
-        r = await call(params, true);
-      } catch {
-        r = { ok: false, httpStatus: 0, body: { error: "network error" } };
-      }
-      const row = {
-        label,
-        http: r.body?._debug?.status ?? r.httpStatus,
-        count: r.body?.count,
-        url: r.body?._debug?.upstream || "",
-        error: r.ok ? "" : r.body?.error || "failed",
-      };
-      setDiag((d) => [...(d || []), row]);
-      await new Promise((res) => setTimeout(res, 400));
-    }
-  };
+  const start = (search) => search.q.trim() && run(search, [""]);
+  const busy = state.status === "loading";
+  const data = state.data;
 
   return (
     <>
       <div className="page-head">
-        <h1>Court Cases</h1>
-        <p>Federal court dockets from CourtListener. Use the diagnostics button if results look wrong; it shows exactly what was sent and what came back.</p>
+        <h1>Courts</h1>
+        <p>Federal court dockets from CourtListener. Your search text is sent to CourtListener, so leave confidential client names out.</p>
       </div>
 
-      <section className="card">
-        <div className="tagcloud" style={{ marginTop: 0 }}>
-          {PRESETS.map(([label, query]) => (
-            <button key={label} className="tag" aria-pressed={q === query} onClick={() => setQ(query)}>{label}</button>
-          ))}
+      <form onSubmit={(e) => { e.preventDefault(); start(form); }}>
+        <div className="searchbar">
+          <input className="field" type="search" value={form.q} onChange={(e) => set({ q: e.target.value })} aria-label="Search dockets" placeholder='Party, case name or topic, e.g. "United Rentals"' />
+          <button className="btn primary" type="submit" disabled={busy || !form.q.trim()}>{busy ? "Searching…" : "Search"}</button>
         </div>
-        <form className="searchbar" style={{ marginTop: 12 }} onSubmit={(e) => { e.preventDefault(); run(undefined, [""]); }}>
-          <input className="field" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search dockets" />
-          <button className="btn primary" type="submit" disabled={busy || !q.trim()}>{busy ? "Searching…" : "Search"}</button>
-        </form>
-
+        <div className="hint">Quotes find an exact phrase. AND, OR and NOT work in capitals. CourtListener allows 5 searches a minute and 125 a day.</div>
         <div className="controls">
+          <label className="lbl">Search in
+            <select className="field" value={form.type} onChange={(e) => set({ type: e.target.value })}>
+              <option value="d">Case details only</option>
+              <option value="r">Case details and filings</option>
+            </select>
+          </label>
           <label className="lbl">Order
-            <select className="field" value={order} onChange={(e) => setOrder(e.target.value)}>
+            <select className="field" value={form.order_by} onChange={(e) => set({ order_by: e.target.value })}>
               <option value="dateFiled desc">Newest filed</option>
               <option value="dateFiled asc">Oldest filed</option>
               <option value="score desc">Most relevant</option>
             </select>
           </label>
           <label className="lbl">Filed after
-            <input className="field" type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+            <input className="field" type="date" value={form.filed_after} onChange={(e) => set({ filed_after: e.target.value })} />
           </label>
           <label className="lbl">Filed before
-            <input className="field" type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+            <input className="field" type="date" value={form.filed_before} onChange={(e) => set({ filed_before: e.target.value })} />
           </label>
-          <label className="lbl">Date format sent
-            <select className="field" value={dateStyle} onChange={(e) => setDateStyle(e.target.value)}>
-              <option value="us">MM/DD/YYYY</option>
-              <option value="iso">YYYY-MM-DD</option>
+          <label className="lbl">Court
+            <select className="field" value={form.court} onChange={(e) => set({ court: e.target.value })}>
+              <option value="">All federal courts</option>
+              <option value="nysd">S.D. New York</option>
+              <option value="nyed">E.D. New York</option>
+              <option value="mad">D. Massachusetts</option>
+              <option value="dcd">District of Columbia</option>
+              <option value="cand">N.D. California</option>
+              <option value="cacd">C.D. California</option>
+              <option value="ilnd">N.D. Illinois</option>
+              <option value="txnd">N.D. Texas</option>
+              <option value="txsd">S.D. Texas</option>
+              <option value="flsd">S.D. Florida</option>
+              <option value="njd">D. New Jersey</option>
+              <option value="ded">D. Delaware</option>
             </select>
           </label>
-          <label className="lbl">Court ID
-            <input className="field" value={court} onChange={(e) => setCourt(e.target.value)} placeholder="e.g. nysd" style={{ width: 110 }} />
-          </label>
         </div>
-
-        <details style={{ marginTop: 12 }}>
-          <summary style={{ cursor: "pointer", color: "var(--muted)" }}>Extra parameters</summary>
-          <textarea className="field" rows={3} value={extra} onChange={(e) => setExtra(e.target.value)} placeholder={"one per line, e.g.\nnature_of_suit=850"} style={{ width: "100%", marginTop: 8 }} />
-        </details>
-
-        <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 14, flexWrap: "wrap" }}>
-          <button className="btn" onClick={runDiagnostics}>Run diagnostics</button>
-          <label style={{ display: "inline-flex", gap: 6, alignItems: "center", color: "var(--muted)", fontSize: 14 }}>
-            <input type="checkbox" checked={showDebug} onChange={(e) => setShowDebug(e.target.checked)} /> Show request details
-          </label>
+        <div className="tagcloud">
+          {PRESETS.map(([label, q, type]) => (
+            <button key={label} type="button" className="tag" aria-pressed={form.q === q} disabled={busy} onClick={() => { const next = { ...form, q, type }; setForm(next); start(next); }}>{label}</button>
+          ))}
         </div>
-      </section>
+      </form>
 
-      {diag && (
-        <section className="card" style={{ marginTop: 16 }}>
-          <h2>Diagnostics</h2>
-          <div className="sub">Same search with one change at a time. The first row that drops to 0 results is the culprit.</div>
-          <div style={{ overflowX: "auto", marginTop: 10 }}>
-            <table className="table">
-              <thead><tr><th>Test</th><th>HTTP</th><th>Results</th><th>Request</th></tr></thead>
-              <tbody>
-                {diag.map((r) => (
-                  <tr key={r.label}>
-                    <td>{r.label}</td>
-                    <td>{r.http}</td>
-                    <td>{r.error || (r.count == null ? "—" : fmtInt(r.count))}</td>
-                    <td className="mono">{r.url.replace("https://www.courtlistener.com/api/rest/v4/search/", "…/search/")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      )}
-
-      <div style={{ marginTop: 20 }}>
+      <div style={{ marginTop: 20 }} aria-live="polite">
         {busy && <LoadingRows n={4} />}
-        {!busy && out?.error && <div className="banner error" role="alert"><b>Search failed.</b> {out.error}</div>}
-        {!busy && out && showDebug && out.debug && (
-          <details className="card" style={{ marginBottom: 16 }} open={!out.results?.length}>
-            <summary style={{ cursor: "pointer" }}>Request details (HTTP {out.debug.status})</summary>
-            <p className="mono" style={{ marginTop: 10, wordBreak: "break-all" }}>{out.debug.upstream}</p>
-            <pre className="mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", color: "var(--muted)", marginTop: 10 }}>{out.debug.sample}</pre>
-          </details>
-        )}
-        {!busy && out?.results && (
+        {state.status === "error" && <div className="banner error" role="alert"><b>Search didn't run.</b> {state.error}</div>}
+        {state.status === "idle" && <div className="empty"><h3>Search federal dockets</h3><p>Pick a topic above, or type a party or case name.</p></div>}
+        {data && (
           <>
-            <div className="resultbar">
-              <div className="count">
-                {fmtInt(out.count)} <span>cases (approximate)</span>
-              </div>
-            </div>
-            {out.results.length === 0 && (
-              <div className="empty"><h3>No cases returned</h3><p>Run diagnostics to see which setting is being rejected.</p></div>
-            )}
-            {out.results.map((r) => (
-              <article key={r.id} className="row" style={{ gridTemplateColumns: "96px minmax(0,1fr)" }}>
-                <div className="date">{fmtDate(r.date)}</div>
-                <div>
-                  {r.url ? (
-                    <a className="titlebtn" href={r.url} target="_blank" rel="noreferrer" style={{ font: "500 16px/1.35 var(--serif)" }}>{r.title}</a>
-                  ) : (
-                    <span style={{ font: "500 16px/1.35 var(--serif)" }}>{r.title}</span>
-                  )}
-                  <div className="sum" style={{ display: "block" }}>
-                    {[r.court, r.docketNumber && `No. ${r.docketNumber}`, r.cause, r.suitNature].filter(Boolean).join("  ·  ")}
-                  </div>
-                </div>
-              </article>
-            ))}
-            {(out.next || trail.length > 1) && (
+            <div className="resultbar"><div className="count">{fmtInt(data.count)} <span>cases, approximate</span></div></div>
+            {data.results.length === 0 && <div className="empty"><h3>No cases found</h3><p>Try fewer words, a wider date range, or include filings in the search.</p></div>}
+            <Dockets results={data.results} />
+            {(data.next || trail.length > 1) && (
               <div className="pager">
-                <button className="btn" disabled={trail.length <= 1 || busy} onClick={() => { const t = trail.slice(0, -1); run(t[t.length - 1] || undefined, t); }}>Previous</button>
-                <button className="btn" disabled={!out.next || busy} onClick={() => { const c = cursorOf(out.next); if (c) run(c, [...trail, c]); }}>Next</button>
+                <button className="btn" disabled={trail.length < 2} onClick={() => run(ran, trail.slice(0, -1))}>Previous</button>
+                <span>Page {trail.length}</span>
+                <button className="btn" disabled={!data.next} onClick={() => run(ran, [...trail, data.next])}>Next</button>
               </div>
             )}
           </>
         )}
-        {!busy && !out && <div className="empty"><h3>Search federal dockets</h3><p>Pick a topic above or type your own search, then press Search.</p></div>}
       </div>
     </>
   );

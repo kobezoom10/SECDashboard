@@ -10,8 +10,8 @@ Personal research dashboard for SEC enforcement activity: search, tag filters, t
 - **Until the first sync has run**, the site shows a "live preview" of the latest 50 records per source via `/api/sec`.
 - **Companies:** `/api/companies` (SEC ticker list) and `/api/company?cik=` (EDGAR profile, disclosure events, XBRL
   financials). Case matching rules are in `shared/companies.js`: vendor CIKs are only trusted when the name agrees.
-- **Court cases:** `/api/courtlistener` proxies CourtListener's search API. The Court Cases page has a diagnostics button
-  that shows exactly what was sent and returned.
+- **Court cases:** `/api/courtlistener` proxies CourtListener's search API. A free account allows 5 requests a minute, 50 an
+  hour and 125 a day, so answers are cached and company pages only search when asked.
 - **Secrets never reach the browser.** Keys live in Vercel and GitHub settings only.
 
 ## One-time setup

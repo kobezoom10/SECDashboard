@@ -1,71 +1,88 @@
-// CourtListener search proxy.
-// The browser sends { params: {...search params...}, debug?: true }.
-// We call the fixed v4 search endpoint with those params and the secret token.
-// With debug on, the response also includes the exact upstream URL, status and a raw sample,
-// so zero-result problems can be diagnosed from the site itself instead of guessed at.
-import { requirePost, requireEnv } from "./_lib/http.js";
+// CourtListener docket search. The browser sends { params }, we add the secret token.
+// CourtListener allows 5 requests a minute, 50 an hour and 125 a day on a free account, so answers are
+// cached, identical simultaneous searches share one request, and a 429 is passed on with the wait time.
+import { requireEnv, requirePost } from "./_lib/http.js";
 
 const BASE = "https://www.courtlistener.com/api/rest/v4/search/";
-const PARAM_NAME = /^[A-Za-z0-9_]{1,40}$/;
-const MAX_PARAMS = 15;
-const ALLOWED_TYPES = new Set(["d", "r", "rd"]);
+const ALLOWED = ["q", "type", "order_by", "filed_after", "filed_before", "court", "cursor"];
+const TYPES = new Set(["d", "r"]); // d = docket details only, r = also the text of filings
+const TTL_MS = 6 * 60 * 60 * 1000;
+const MAX_CACHED = 200;
+const cache = new Map();
+const inFlight = new Map();
+
+// Only this site's own pages may spend the daily allowance. A script can fake this header; it stops casual reuse.
+function fromThisSite(req) {
+  try {
+    const host = new URL(req.headers.origin).host;
+    return host === req.headers["x-forwarded-host"] || host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+async function search(url, token) {
+  const upstream = await fetch(url, {
+    headers: { Authorization: `Token ${token}`, Accept: "application/json" },
+    signal: AbortSignal.timeout(20000),
+  });
+  if (upstream.status === 429) {
+    const wait = Number.parseInt(upstream.headers.get("retry-after"), 10);
+    return { status: 429, body: { error: "CourtListener's request limit was reached.", retryAfter: wait > 0 ? wait : null } };
+  }
+  if (!upstream.ok) {
+    console.error("CourtListener", upstream.status, (await upstream.text()).slice(0, 300));
+    return { status: 502, body: { error: `CourtListener returned ${upstream.status}` } };
+  }
+  const data = await upstream.json();
+  let next = null;
+  try {
+    next = new URL(data.next).searchParams.get("cursor");
+  } catch {
+    /* last page */
+  }
+  const results = (Array.isArray(data.results) ? data.results : []).map((r, i) => ({
+    id: String(r.docket_id ?? r.docket_absolute_url ?? r.absolute_url ?? i),
+    title: r.caseName || r.case_name_full || "Untitled case",
+    date: String(r.dateFiled || "").slice(0, 10),
+    closed: String(r.dateTerminated || "").slice(0, 10),
+    court: r.court || "",
+    docketNumber: r.docketNumber || "",
+    cause: r.cause || "",
+    suitNature: r.suitNature || "",
+    url: [r.docket_absolute_url, r.absolute_url].filter((u) => typeof u === "string" && /^\/[^/]/.test(u)).map((u) => `https://www.courtlistener.com${u}`)[0] || "",
+  }));
+  return { status: 200, body: { count: data.count ?? results.length, next, results } };
+}
 
 export default async function handler(req, res) {
   if (!requirePost(req, res)) return;
+  if (!fromThisSite(req)) return res.status(403).json({ error: "Not allowed" });
   const token = requireEnv(res, "COURTLISTENER_API_KEY");
   if (!token) return;
 
-  const body = req.body && typeof req.body === "object" ? req.body : {};
-  const params = body.params && typeof body.params === "object" && !Array.isArray(body.params) ? body.params : {};
-  const debug = body.debug === true;
-
+  const params = req.body?.params && typeof req.body.params === "object" ? req.body.params : {};
   const url = new URL(BASE);
-  for (const [k, v] of Object.entries(params).slice(0, MAX_PARAMS)) {
-    if (!PARAM_NAME.test(k)) continue;
-    if (v === undefined || v === null || v === "" || typeof v === "object") continue;
-    url.searchParams.set(k, String(v).slice(0, 500));
+  for (const k of ALLOWED) {
+    const v = params[k];
+    if (typeof v === "string" && v.trim()) url.searchParams.set(k, v.trim().slice(0, 500));
   }
-  if (!ALLOWED_TYPES.has(url.searchParams.get("type"))) url.searchParams.set("type", "d");
+  if (!url.searchParams.get("q")) return res.status(400).json({ error: "Enter something to search for" });
+  if (!TYPES.has(url.searchParams.get("type"))) url.searchParams.set("type", "d");
 
+  const key = url.search;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < TTL_MS) return res.status(200).json(hit.body);
   try {
-    const upstream = await fetch(url, {
-      headers: { Authorization: `Token ${token}`, Accept: "application/json" },
-    });
-    const raw = await upstream.text();
-    const dbg = debug ? { upstream: url.toString(), status: upstream.status, sample: raw.slice(0, 1500) } : undefined;
-
-    if (!upstream.ok) {
-      console.error("CourtListener", upstream.status, raw.slice(0, 300));
-      return res.status(502).json({ error: `CourtListener returned ${upstream.status}`, _debug: dbg });
+    if (!inFlight.has(key)) inFlight.set(key, search(url, token).finally(() => inFlight.delete(key)));
+    const { status, body } = await inFlight.get(key);
+    if (status === 200) {
+      if (cache.size >= MAX_CACHED) cache.delete(cache.keys().next().value);
+      cache.set(key, { at: Date.now(), body });
     }
-
-    let data;
-    try {
-      data = JSON.parse(raw);
-    } catch {
-      return res.status(502).json({ error: "CourtListener sent a response that was not JSON", _debug: dbg });
-    }
-
-    const results = (Array.isArray(data.results) ? data.results : []).map((r) => ({
-      id: String(r.docket_id ?? r.id ?? r.cluster_id ?? r.absolute_url ?? Math.random()),
-      title: r.caseName || r.caseNameFull || "Untitled case",
-      date: String(r.dateFiled || r.dateArgued || "").slice(0, 10),
-      court: r.court || "",
-      docketNumber: r.docketNumber || "",
-      cause: r.cause || "",
-      suitNature: r.suitNature || "",
-      parties: Array.isArray(r.party) ? r.party.slice(0, 6) : [],
-      url: typeof r.absolute_url === "string" && /^\/[^/]/.test(r.absolute_url) ? `https://www.courtlistener.com${r.absolute_url}` : "",
-    }));
-
-    return res.status(200).json({
-      count: data.count ?? results.length,
-      next: data.next || null,
-      results,
-      _debug: dbg,
-    });
+    return res.status(status).json(body);
   } catch (e) {
     console.error("CourtListener proxy failed", e);
-    return res.status(502).json({ error: "Could not reach CourtListener" });
+    return res.status(502).json({ error: "Could not reach CourtListener. It may be slow right now, so try again in a minute." });
   }
 }

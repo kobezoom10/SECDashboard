@@ -1,11 +1,13 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { coreName, isCharged, matchRecords, namesAgree } from "../../shared/companies.js";
 import { EVENT_KINDS, pct, ratios } from "../../shared/edgar.js";
+import Dockets from "../components/Dockets.jsx";
 import CaseRow from "../components/CaseRow.jsx";
 import Timeline from "../components/Timeline.jsx";
 import YearChart from "../components/YearChart.jsx";
-import { Skeleton, Stat } from "../components/ui.jsx";
+import { LoadingRows, Skeleton, Stat } from "../components/ui.jsx";
 import { useJson } from "../lib/company.js";
+import { courtListenerUrl, searchDockets } from "../lib/courts.js";
 import { SLOTS, edgarLink, fmtAmount, fmtDate, fmtInt, fmtPct } from "../lib/format.js";
 
 const SHOW = 10;
@@ -81,7 +83,6 @@ function Header({ name, profile, financials, cik }) {
         {profile?.latestAnnual && <a className="btn primary" href={profile.latestAnnual.url} target="_blank" rel="noreferrer">Latest {profile.latestAnnual.form}</a>}
         {cik && <a className="btn" href={edgarLink(cik)} target="_blank" rel="noreferrer">EDGAR filings</a>}
         {profile?.website && <a className="btn" href={profile.website} target="_blank" rel="noreferrer">Website</a>}
-        <a className="btn" href={`https://www.courtlistener.com/?${new URLSearchParams({ type: "r", q: `"${name}"` })}`} target="_blank" rel="noreferrer">Federal dockets on CourtListener</a>
       </div>
     </header>
   );
@@ -131,6 +132,49 @@ function Enforcement({ found, since, name, onOpen, onExplore }) {
         <Aside items={older} title={`from before this company's first EDGAR filing (${fmtDate(since)})`} why="These may concern an earlier company with the same name, or a predecessor of this one." onOpen={onOpen} onExplore={onExplore} />
         <Aside items={review} title="possible matches that couldn't be confirmed" why="Usually a different company that sec-api.io filed under the same CIK, or a bare name that could be a person." onOpen={onOpen} onExplore={onExplore} />
         <p className="hint">Subsidiaries with an unrelated name aren't checked at all.</p>
+      </div>
+    </section>
+  );
+}
+
+// Runs only on a click: each search uses CourtListener's small daily allowance and sends the name there.
+function CourtCases({ term }) {
+  const [scope, setScope] = useState(null);
+  const [state, setState] = useState({ status: "idle" });
+  const latest = useRef(0);
+  const query = (s) => (s === "sec" ? `"${term}" AND "Securities and Exchange Commission"` : `"${term}"`);
+  const run = async (s) => {
+    const id = ++latest.current;
+    setScope(s);
+    setState({ status: "loading" });
+    try {
+      const data = await searchDockets({ q: query(s), type: "d", order_by: "dateFiled desc" });
+      if (id === latest.current) setState({ status: "ready", data });
+    } catch (e) {
+      if (id === latest.current) setState({ status: "error", error: e.message });
+    }
+  };
+  const { data } = state;
+  return (
+    <section className="co-sec">
+      <h2 className="h2">Federal court cases</h2>
+      <p className="hint">Searches CourtListener for "{term}". Results match on name alone, so another company or person may share it.</p>
+      <div className="seg" role="group" aria-label="Which court cases" style={{ marginTop: 12 }}>
+        <button type="button" aria-pressed={scope === "sec"} onClick={() => run("sec")}>Cases with the SEC</button>
+        <button type="button" aria-pressed={scope === "all"} onClick={() => run("all")}>All federal cases</button>
+      </div>
+      <div aria-live="polite">
+        {state.status === "loading" && <LoadingRows n={3} />}
+        {state.status === "error" && <div className="banner error" role="alert" style={{ marginTop: 14 }}><b>Search didn't run.</b> {state.error}</div>}
+        {data && (
+          <>
+            <div className="resultbar">
+              <div className="count">{fmtInt(data.count)} <span>cases, approximate{data.count > data.results.length ? `; newest ${data.results.length} shown` : ""}</span></div>
+              <a className="btn small" href={courtListenerUrl(query(scope))} target="_blank" rel="noreferrer">See all on CourtListener</a>
+            </div>
+            {data.results.length ? <Dockets results={data.results} /> : <p className="none">CourtListener has no docket matching this. Its collection of federal dockets isn't complete.</p>}
+          </>
+        )}
       </div>
     </section>
   );
@@ -259,6 +303,8 @@ export default function CompanyPage({ company, state, onOpen, onExplore }) {
   }, [state.records, company.name, profile, cik, since]);
   const { matched } = found;
 
+  // EDGAR inverts some names ("SCHWAB CHARLES CORP"), so prefer how the SEC's own cases write it.
+  const term = coreName(matched.find((m) => m.how === "cik")?.party.name || name);
   const events = profile?.events || NO_EVENTS;
 
   // Former names decide which cases belong here, so show no case list or "none found" until EDGAR has answered.
@@ -286,6 +332,7 @@ export default function CompanyPage({ company, state, onOpen, onExplore }) {
         </section>
       )}
       <Enforcement found={found} since={since} name={name} onOpen={onOpen} onExplore={onExplore} />
+      <CourtCases term={term} />
       {profile && <Events profile={profile} />}
       {fin?.years.length > 0 && <Financials fin={fin} />}
       {profile && !fin?.years.length && (

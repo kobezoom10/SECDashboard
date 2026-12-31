@@ -267,3 +267,7 @@ details.tableview .scroll { max-height: 220px; overflow: auto; margin-top: 8px; 
 @media (max-width: 640px) { .lane { grid-template-columns: 1fr; gap: 0; } .lane-label { justify-content: flex-start; padding-top: 6px; } }
 .asides { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
 .asides details.tableview { margin: 8px 0; font-size: 14px; }
+a.btn { text-decoration: none; }
+.docket { cursor: default; }
+.docket a.titlebtn { text-decoration: none; }
+.tag:disabled { opacity: 0.5; cursor: default; }
