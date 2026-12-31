@@ -26,10 +26,12 @@ jobs:
         with:
           node-version: 22
       - name: Sync from sec-api.io
+        if: hashFiles('scripts/sync.mjs') != ''
         env:
           SEC_API_KEY: ${{ secrets.SEC_API_KEY }}
         run: node scripts/sync.mjs ${{ inputs.full && '--full' || '' }}
       - name: Commit changes
+        if: hashFiles('scripts/sync.mjs') != ''
         run: |
           git config user.name "secintel-sync"
           git config user.email "secintel-sync@users.noreply.github.com"
